@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
+import '../sensors/watch_sensors.dart';
 import '../widgets/stats_widget.dart';
 import '../widgets/round_watch_layout.dart';
 
@@ -80,9 +81,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
   Future<void> _initDashboard() async {
     setState(() { _loading = true; _error = null; _demoMode = false; });
     try {
+      // Permisos de ritmo cardíaco y podómetro para leer los sensores reales.
+      await WatchSensors.requestPermissions();
       await _loadPairedDevice();
       if (_deviceId != null && _deviceToken != null) {
-        _useDemoMetrics(status: 'Sensores simulados');
+        _useDemoMetrics(status: 'Leyendo sensores');
         await _sendMetric(kind: 'auto');
         _startAutoSync();
         return;
@@ -239,14 +242,49 @@ class _DashboardScreenState extends State<DashboardScreen> {
   Future<void> _sendMetric({required String kind}) async {
     if (_sending && kind == 'auto') return;
     final now = DateTime.now();
-    final currentSteps = _latestMetric?.steps ?? 1200;
-    final metric = _Metric(
-      heartRate: kind == 'pasos' ? (_latestMetric?.heartRate ?? 72) : 68 + _random.nextInt(34),
-      steps: kind == 'pulso' ? currentSteps : currentSteps + 60 + _random.nextInt(180),
-      spo2: 96 + _random.nextInt(4),
-      temperature: 36.1 + (_random.nextInt(8) / 10),
-      recordedAt: now,
-    );
+    final currentSteps = _latestMetric?.steps ?? 0;
+
+    // Sensores reales del reloj (pulso, podómetro, acelerómetro y batería).
+    // Si el reloj no los tiene o no hay permiso, se usan valores simulados.
+    final sensor = await WatchSensors.read();
+    final real = sensor != null && sensor.hasSensorData;
+    final int? sensorHeartRate = real ? sensor?.heartRate : null;
+    final int? battery = sensor?.battery;
+    final double? rawMovement = sensor?.movement;
+    final double? movement = rawMovement == null ? null : double.parse(rawMovement.toStringAsFixed(2));
+
+    // La API suma los pasos que recibe, así que se mandan solo los pasos nuevos.
+    final int newSteps = real
+        ? (sensor?.steps ?? 0)
+        : (kind == 'pulso' ? 0 : 60 + _random.nextInt(180));
+    final metric = real
+        ? _Metric(
+            heartRate: sensorHeartRate ?? _latestMetric?.heartRate,
+            steps: currentSteps + newSteps,
+            recordedAt: now,
+          )
+        : _Metric(
+            heartRate: kind == 'pasos' ? (_latestMetric?.heartRate ?? 72) : 68 + _random.nextInt(34),
+            steps: currentSteps + newSteps,
+            spo2: 96 + _random.nextInt(4),
+            temperature: 36.1 + (_random.nextInt(8) / 10),
+            recordedAt: now,
+          );
+
+    Map<String, dynamic> body(String source) => {
+          if (real ? sensorHeartRate != null : metric.heartRate != null)
+            'heart_rate': real ? sensorHeartRate : metric.heartRate,
+          'steps': newSteps,
+          if (!real) 'spo2': metric.spo2,
+          if (!real) 'temperature': metric.temperature,
+          if (battery != null) 'battery': battery,
+          'extra': {
+            'source': real ? 'wear_os_sensores' : source,
+            'kind': kind,
+            if (movement != null) 'movement': movement,
+          },
+        };
+    final origin = real ? 'Sensores reales' : 'Simulado';
 
     if (_deviceId != null && _deviceToken != null) {
       setState(() {
@@ -261,16 +299,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             'Authorization': 'Bearer $_deviceToken',
             'Content-Type': 'application/json',
           },
-          body: jsonEncode({
-            'heart_rate': metric.heartRate,
-            'steps': metric.steps,
-            'spo2': metric.spo2,
-            'temperature': metric.temperature,
-            'extra': {
-              'source': 'wear_os_pair_code',
-              'kind': kind,
-            },
-          }),
+          body: jsonEncode(body('wear_os_pair_code')),
         );
 
         if (res.statusCode == 201) {
@@ -278,10 +307,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
             _demoMode = false;
             _latestMetric = metric;
             _status = kind == 'auto'
-                ? 'Sincronizando cada 5s'
+                ? '$origin · cada 5s'
                 : kind == 'pulso'
-                    ? 'Pulso enviado'
-                    : 'Pasos enviados';
+                    ? 'Pulso enviado ($origin)'
+                    : 'Pasos enviados ($origin)';
           });
         } else if (res.statusCode == 401 || res.statusCode == 409 || res.statusCode == 404) {
           await _clearPairedDevice();
@@ -326,16 +355,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           'Authorization': 'Bearer ${widget.token}',
           'Content-Type': 'application/json',
         },
-        body: jsonEncode({
-          'heart_rate': metric.heartRate,
-          'steps': metric.steps,
-          'spo2': metric.spo2,
-          'temperature': metric.temperature,
-          'extra': {
-            'source': 'wear_os_demo',
-            'kind': kind,
-          },
-        }),
+        body: jsonEncode(body('wear_os_demo')),
       );
 
         if (res.statusCode == 201) {
@@ -343,10 +363,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
             _demoMode = false;
             _latestMetric = metric;
             _status = kind == 'auto'
-                ? 'Sincronizando cada 5s'
+                ? '$origin · cada 5s'
                 : kind == 'pulso'
-                    ? 'Pulso enviado a FitPulse'
-                    : 'Pasos enviados a FitPulse';
+                    ? 'Pulso enviado a FitPulse ($origin)'
+                    : 'Pasos enviados a FitPulse ($origin)';
           });
         } else {
         throw Exception('HTTP ${res.statusCode}');

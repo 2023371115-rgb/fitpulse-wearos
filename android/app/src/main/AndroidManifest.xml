@@ -1,5 +1,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+<!-- Ritmo cardíaco del reloj -->
+<uses-permission android:name="android.permission.BODY_SENSORS" />
+<!-- Podómetro (Android 10+) -->
+<uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
+<uses-feature android:name="android.hardware.sensor.heartrate" android:required="false" />
+<uses-feature android:name="android.hardware.sensor.stepcounter" android:required="false" />
     <application
         android:label="flutter_devices_app"
         android:name="${applicationName}"
