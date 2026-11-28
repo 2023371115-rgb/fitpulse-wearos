@@ -9,7 +9,7 @@ import '../widgets/round_watch_layout.dart';
 
 const String _kBackendBase = String.fromEnvironment(
   'FITPULSE_API_URL',
-  defaultValue: 'https://fitpulse-backend-r77o.onrender.com',
+  defaultValue: 'http://34.228.70.230',
 );
 
 class _Metric {
