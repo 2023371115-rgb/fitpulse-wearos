@@ -1,10 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import '../auth/session_manager.dart';
+import '../sensors/simulated_body.dart';
 import '../sensors/watch_sensors.dart';
 import '../widgets/stats_widget.dart';
 import '../widgets/round_watch_layout.dart';
@@ -63,7 +63,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
   String _status = 'Listo para sincronizar';
   Timer? _pollTimer;
   Timer? _autoSendTimer;
-  final Random _random = Random();
+
+  // Simulación cuando el reloj no tiene sensores: avanza cada segundo, la
+  // pantalla cuenta los pasos de uno en uno y cada envío manda los acumulados.
+  final SimulatedBody _sim = SimulatedBody();
+  Timer? _simTimer;
+  int _simPendingSteps = 0;
+  bool _realSensors = false;
 
   @override
   void initState() {
@@ -76,6 +82,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     _pairCodeController.dispose();
     _pollTimer?.cancel();
     _autoSendTimer?.cancel();
+    _simTimer?.cancel();
     super.dispose();
   }
 
@@ -166,12 +173,30 @@ class _DashboardScreenState extends State<DashboardScreen> {
       _demoMode = true;
       _status = status;
       _latestMetric = _Metric(
-        heartRate: 72,
-        steps: 5284,
-        spo2: 98,
-        temperature: 36.5,
+        heartRate: _sim.heartRate,
+        steps: 0,
+        spo2: _sim.spo2,
+        temperature: _sim.temperature,
         recordedAt: DateTime.now(),
       );
+    });
+    _startSimulation();
+  }
+
+  void _startSimulation() {
+    _simTimer ??= Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted || _realSensors) return;
+      final steps = _sim.tick();
+      _simPendingSteps += steps;
+      setState(() {
+        _latestMetric = _Metric(
+          heartRate: _sim.heartRate,
+          steps: (_latestMetric?.steps ?? 0) + steps,
+          spo2: _sim.spo2,
+          temperature: _sim.temperature,
+          recordedAt: DateTime.now(),
+        );
+      });
     });
   }
 
@@ -249,15 +274,17 @@ class _DashboardScreenState extends State<DashboardScreen> {
     // Si el reloj no los tiene o no hay permiso, se usan valores simulados.
     final sensor = await WatchSensors.read();
     final real = sensor != null && sensor.hasSensorData;
+    if (real) _realSensors = true;
     final int? sensorHeartRate = real ? sensor?.heartRate : null;
     final int? battery = sensor?.battery;
     final double? rawMovement = sensor?.movement;
     final double? movement = rawMovement == null ? null : double.parse(rawMovement.toStringAsFixed(2));
 
     // La API suma los pasos que recibe, así que se mandan solo los pasos nuevos.
-    final int newSteps = real
-        ? (sensor?.steps ?? 0)
-        : (kind == 'pulso' ? 0 : 60 + _random.nextInt(180));
+    // Simulado: los pasos ya se contaron de uno en uno en pantalla; aquí se
+    // mandan los acumulados desde el envío anterior.
+    final int newSteps = real ? (sensor?.steps ?? 0) : _simPendingSteps;
+    if (!real) _simPendingSteps = 0;
     final metric = real
         ? _Metric(
             heartRate: sensorHeartRate ?? _latestMetric?.heartRate,
@@ -265,10 +292,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
             recordedAt: now,
           )
         : _Metric(
-            heartRate: kind == 'pasos' ? (_latestMetric?.heartRate ?? 72) : 68 + _random.nextInt(34),
-            steps: currentSteps + newSteps,
-            spo2: 96 + _random.nextInt(4),
-            temperature: 36.1 + (_random.nextInt(8) / 10),
+            heartRate: _sim.heartRate,
+            steps: currentSteps,
+            spo2: _sim.spo2,
+            temperature: _sim.temperature,
             recordedAt: now,
           );
 
