@@ -93,7 +93,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       }
 
       if (widget.token.trim().isEmpty) {
-        _useDemoMetrics(status: 'Enlaza con codigo web');
+        _useDemoMetrics(status: 'Enlaza con el código del teléfono');
         return;
       }
       // Simplificado: Obtenemos el primer dispositivo directamente sin dropdowns
@@ -155,7 +155,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       _deviceId = null;
       _deviceToken = null;
       _deviceName = null;
-      _status = 'Enlaza con codigo web';
+      _status = 'Enlaza con el código del teléfono';
     });
   }
 
@@ -411,7 +411,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           : Column(
               children: [
                 const Text(
-                  'Codigo web',
+                  'Código del teléfono',
                   style: TextStyle(color: Colors.white70, fontSize: 10, fontWeight: FontWeight.w700),
                 ),
                 const SizedBox(height: 6),
