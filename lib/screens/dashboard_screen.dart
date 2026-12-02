@@ -1,15 +1,17 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
+import '../auth/session_manager.dart';
+import '../sensors/simulated_body.dart';
+import '../sensors/watch_sensors.dart';
 import '../widgets/stats_widget.dart';
 import '../widgets/round_watch_layout.dart';
 
 const String _kBackendBase = String.fromEnvironment(
   'FITPULSE_API_URL',
-  defaultValue: 'https://fitpulse-backend-r77o.onrender.com',
+  defaultValue: 'http://34.228.70.230',
 );
 
 class _Metric {
@@ -61,7 +63,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
   String _status = 'Listo para sincronizar';
   Timer? _pollTimer;
   Timer? _autoSendTimer;
-  final Random _random = Random();
+
+  // Simulación cuando el reloj no tiene sensores: avanza cada segundo, la
+  // pantalla cuenta los pasos de uno en uno y cada envío manda los acumulados.
+  final SimulatedBody _sim = SimulatedBody();
+  Timer? _simTimer;
+  int _simPendingSteps = 0;
+  bool _realSensors = false;
 
   @override
   void initState() {
@@ -74,22 +82,25 @@ class _DashboardScreenState extends State<DashboardScreen> {
     _pairCodeController.dispose();
     _pollTimer?.cancel();
     _autoSendTimer?.cancel();
+    _simTimer?.cancel();
     super.dispose();
   }
 
   Future<void> _initDashboard() async {
     setState(() { _loading = true; _error = null; _demoMode = false; });
     try {
+      // Permisos de ritmo cardíaco y podómetro para leer los sensores reales.
+      await SessionManager().whileSystemDialog(WatchSensors.requestPermissions);
       await _loadPairedDevice();
       if (_deviceId != null && _deviceToken != null) {
-        _useDemoMetrics(status: 'Sensores simulados');
+        _useDemoMetrics(status: 'Leyendo sensores');
         await _sendMetric(kind: 'auto');
         _startAutoSync();
         return;
       }
 
       if (widget.token.trim().isEmpty) {
-        _useDemoMetrics(status: 'Enlaza con codigo web');
+        _useDemoMetrics(status: 'Enlaza con el código del teléfono');
         return;
       }
       // Simplificado: Obtenemos el primer dispositivo directamente sin dropdowns
@@ -151,7 +162,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       _deviceId = null;
       _deviceToken = null;
       _deviceName = null;
-      _status = 'Enlaza con codigo web';
+      _status = 'Enlaza con el código del teléfono';
     });
   }
 
@@ -162,12 +173,30 @@ class _DashboardScreenState extends State<DashboardScreen> {
       _demoMode = true;
       _status = status;
       _latestMetric = _Metric(
-        heartRate: 72,
-        steps: 5284,
-        spo2: 98,
-        temperature: 36.5,
+        heartRate: _sim.heartRate,
+        steps: 0,
+        spo2: _sim.spo2,
+        temperature: _sim.temperature,
         recordedAt: DateTime.now(),
       );
+    });
+    _startSimulation();
+  }
+
+  void _startSimulation() {
+    _simTimer ??= Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted || _realSensors) return;
+      final steps = _sim.tick();
+      _simPendingSteps += steps;
+      setState(() {
+        _latestMetric = _Metric(
+          heartRate: _sim.heartRate,
+          steps: (_latestMetric?.steps ?? 0) + steps,
+          spo2: _sim.spo2,
+          temperature: _sim.temperature,
+          recordedAt: DateTime.now(),
+        );
+      });
     });
   }
 
@@ -239,14 +268,51 @@ class _DashboardScreenState extends State<DashboardScreen> {
   Future<void> _sendMetric({required String kind}) async {
     if (_sending && kind == 'auto') return;
     final now = DateTime.now();
-    final currentSteps = _latestMetric?.steps ?? 1200;
-    final metric = _Metric(
-      heartRate: kind == 'pasos' ? (_latestMetric?.heartRate ?? 72) : 68 + _random.nextInt(34),
-      steps: kind == 'pulso' ? currentSteps : currentSteps + 60 + _random.nextInt(180),
-      spo2: 96 + _random.nextInt(4),
-      temperature: 36.1 + (_random.nextInt(8) / 10),
-      recordedAt: now,
-    );
+    final currentSteps = _latestMetric?.steps ?? 0;
+
+    // Sensores reales del reloj (pulso, podómetro, acelerómetro y batería).
+    // Si el reloj no los tiene o no hay permiso, se usan valores simulados.
+    final sensor = await WatchSensors.read();
+    final real = sensor != null && sensor.hasSensorData;
+    if (real) _realSensors = true;
+    final int? sensorHeartRate = real ? sensor?.heartRate : null;
+    final int? battery = sensor?.battery;
+    final double? rawMovement = sensor?.movement;
+    final double? movement = rawMovement == null ? null : double.parse(rawMovement.toStringAsFixed(2));
+
+    // La API suma los pasos que recibe, así que se mandan solo los pasos nuevos.
+    // Simulado: los pasos ya se contaron de uno en uno en pantalla; aquí se
+    // mandan los acumulados desde el envío anterior.
+    final int newSteps = real ? (sensor?.steps ?? 0) : _simPendingSteps;
+    if (!real) _simPendingSteps = 0;
+    final metric = real
+        ? _Metric(
+            heartRate: sensorHeartRate ?? _latestMetric?.heartRate,
+            steps: currentSteps + newSteps,
+            recordedAt: now,
+          )
+        : _Metric(
+            heartRate: _sim.heartRate,
+            steps: currentSteps,
+            spo2: _sim.spo2,
+            temperature: _sim.temperature,
+            recordedAt: now,
+          );
+
+    Map<String, dynamic> body(String source) => {
+          if (real ? sensorHeartRate != null : metric.heartRate != null)
+            'heart_rate': real ? sensorHeartRate : metric.heartRate,
+          'steps': newSteps,
+          if (!real) 'spo2': metric.spo2,
+          if (!real) 'temperature': metric.temperature,
+          if (battery != null) 'battery': battery,
+          'extra': {
+            'source': real ? 'wear_os_sensores' : source,
+            'kind': kind,
+            if (movement != null) 'movement': movement,
+          },
+        };
+    final origin = real ? 'Sensores reales' : 'Simulado';
 
     if (_deviceId != null && _deviceToken != null) {
       setState(() {
@@ -261,16 +327,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             'Authorization': 'Bearer $_deviceToken',
             'Content-Type': 'application/json',
           },
-          body: jsonEncode({
-            'heart_rate': metric.heartRate,
-            'steps': metric.steps,
-            'spo2': metric.spo2,
-            'temperature': metric.temperature,
-            'extra': {
-              'source': 'wear_os_pair_code',
-              'kind': kind,
-            },
-          }),
+          body: jsonEncode(body('wear_os_pair_code')),
         );
 
         if (res.statusCode == 201) {
@@ -278,10 +335,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
             _demoMode = false;
             _latestMetric = metric;
             _status = kind == 'auto'
-                ? 'Sincronizando cada 5s'
+                ? '$origin · cada 5s'
                 : kind == 'pulso'
-                    ? 'Pulso enviado'
-                    : 'Pasos enviados';
+                    ? 'Pulso enviado ($origin)'
+                    : 'Pasos enviados ($origin)';
           });
         } else if (res.statusCode == 401 || res.statusCode == 409 || res.statusCode == 404) {
           await _clearPairedDevice();
@@ -326,16 +383,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           'Authorization': 'Bearer ${widget.token}',
           'Content-Type': 'application/json',
         },
-        body: jsonEncode({
-          'heart_rate': metric.heartRate,
-          'steps': metric.steps,
-          'spo2': metric.spo2,
-          'temperature': metric.temperature,
-          'extra': {
-            'source': 'wear_os_demo',
-            'kind': kind,
-          },
-        }),
+        body: jsonEncode(body('wear_os_demo')),
       );
 
         if (res.statusCode == 201) {
@@ -343,10 +391,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
             _demoMode = false;
             _latestMetric = metric;
             _status = kind == 'auto'
-                ? 'Sincronizando cada 5s'
+                ? '$origin · cada 5s'
                 : kind == 'pulso'
-                    ? 'Pulso enviado a FitPulse'
-                    : 'Pasos enviados a FitPulse';
+                    ? 'Pulso enviado a FitPulse ($origin)'
+                    : 'Pasos enviados a FitPulse ($origin)';
           });
         } else {
         throw Exception('HTTP ${res.statusCode}');
@@ -390,7 +438,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           : Column(
               children: [
                 const Text(
-                  'Codigo web',
+                  'Código del teléfono',
                   style: TextStyle(color: Colors.white70, fontSize: 10, fontWeight: FontWeight.w700),
                 ),
                 const SizedBox(height: 6),

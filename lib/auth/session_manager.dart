@@ -27,6 +27,7 @@ class SessionManager extends ChangeNotifier with WidgetsBindingObserver {
   final Duration sessionTimeout;
 
   bool _unlocked = false;
+  bool _systemDialog = false;
   Timer? _timer;
   String? _authToken; // JWT de sesión de cuenta (no confundir con el PIN local)
 
@@ -59,6 +60,20 @@ class SessionManager extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  /// Ejecuta [action] mientras Android muestra un cuadro del sistema (por ejemplo,
+  /// los permisos de sensores). Ese cuadro deja la app en 'inactive' un momento;
+  /// sin esto la sesión se bloqueaba, volvía a pedir el PIN y, al desbloquear,
+  /// se pedían otra vez los permisos: un ciclo sin fin.
+  Future<T> whileSystemDialog<T>(Future<T> Function() action) async {
+    _systemDialog = true;
+    try {
+      return await action();
+    } finally {
+      // El evento de 'resumed' llega un poco después de la respuesta del cuadro.
+      Timer(const Duration(seconds: 1), () => _systemDialog = false);
+    }
+  }
+
   void logout() {
     _timer?.cancel();
     _unlocked = false;
@@ -68,6 +83,7 @@ class SessionManager extends ChangeNotifier with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (_systemDialog) return;
     // En smartwatches, 'inactive' o 'hidden' ocurren instantáneamente al bajar la muñeca 
     // o cuando entra la carátula del reloj (modo ambiente/ambient mode). 
     // Bloqueamos inmediatamente en cualquiera de estos escenarios de pérdida de foco.
