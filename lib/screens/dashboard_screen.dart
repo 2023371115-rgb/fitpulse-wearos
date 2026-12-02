@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
+import '../auth/session_manager.dart';
 import '../sensors/watch_sensors.dart';
 import '../widgets/stats_widget.dart';
 import '../widgets/round_watch_layout.dart';
@@ -82,7 +83,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     setState(() { _loading = true; _error = null; _demoMode = false; });
     try {
       // Permisos de ritmo cardíaco y podómetro para leer los sensores reales.
-      await WatchSensors.requestPermissions();
+      await SessionManager().whileSystemDialog(WatchSensors.requestPermissions);
       await _loadPairedDevice();
       if (_deviceId != null && _deviceToken != null) {
         _useDemoMetrics(status: 'Leyendo sensores');
